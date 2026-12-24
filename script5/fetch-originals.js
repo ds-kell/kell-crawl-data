@@ -545,6 +545,7 @@ async function main() {
   let browser = null;
 
   const launchOptions = {
+    channel: process.env.BROWSER_CHANNEL || undefined,
     headless: HEADLESS,
     slowMo: 20,
     args: ["--disable-blink-features=AutomationControlled", "--start-maximized"],
@@ -558,7 +559,7 @@ async function main() {
     ensureParent(path.join(PROFILE_DIR, "x"));
     context = await chromium.launchPersistentContext(PROFILE_DIR, launchOptions);
   } else {
-    browser = await chromium.launch({ headless: HEADLESS, slowMo: 20, args: launchOptions.args });
+    browser = await chromium.launch({ channel: launchOptions.channel, headless: HEADLESS, slowMo: 20, args: launchOptions.args });
     context = await browser.newContext({
       userAgent: launchOptions.userAgent,
       locale: launchOptions.locale,

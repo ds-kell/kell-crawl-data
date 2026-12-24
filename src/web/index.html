@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kell Crawl</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="band top">
+  <div class="wrap">
+    <div class="bar">
+      <strong>Kell Crawl</strong>
+      <nav>
+        <a href="#jobs" id="nav-jobs">Công việc</a>
+        <a href="#library" id="nav-library">Thư viện</a>
+      </nav>
+    </div>
+    <form id="form">
+      <label for="urls">Dán link cần tải, mỗi dòng một link</label>
+      <textarea id="urls" rows="3" spellcheck="false" placeholder="https://www.facebook.com/ten/photos"></textarea>
+      <ul id="detected" aria-live="polite"></ul>
+      <details id="options">
+        <summary>Tuỳ chọn</summary>
+        <div class="fields">
+          <label data-opt="maxPages">Số trang tối đa<input id="maxPages" type="number" min="1" max="10000" value="1"></label>
+          <label data-opt="linkFilter">Đi theo link chứa chữ<input id="linkFilter" type="text" placeholder="/bai-viet/"></label>
+          <label data-opt="minImageSize">Bỏ ảnh nhỏ hơn (px)<input id="minImageSize" type="number" min="0" value="150"></label>
+          <label data-opt="limit">Giới hạn số mục (0 là không)<input id="limit" type="number" min="0" value="0"></label>
+          <label>Tải song song<input id="concurrency" type="number" min="1" max="16" value="4"></label>
+          <label class="check" data-opt="saveText"><input id="saveText" type="checkbox" checked>Lưu nội dung chữ</label>
+          <label class="check" data-opt="originals"><input id="originals" type="checkbox" checked>Lấy ảnh gốc (chậm hơn)</label>
+          <label class="check" data-opt="includeTagged"><input id="includeTagged" type="checkbox">Cả ảnh được gắn thẻ</label>
+          <label class="check" data-opt="showBrowser"><input id="showBrowser" type="checkbox">Hiện trình duyệt</label>
+          <label class="check" data-opt="login"><input id="login" type="checkbox">Đăng nhập trước khi crawl</label>
+        </div>
+      </details>
+      <button id="submit" class="main">Bắt đầu tải</button>
+      <p id="message" role="status"></p>
+    </form>
+  </div>
+</header>
+<main class="band"><div class="wrap">
+  <section id="view-jobs"><h1>Công việc</h1><div id="jobs"></div></section>
+  <section id="view-library" hidden><h1>Thư viện</h1><div id="library"></div></section>
+  <section id="view-collection" hidden>
+    <a href="#library">Quay lại thư viện</a>
+    <div class="bar"><h1 id="col-title"></h1><button id="col-open" type="button">Mở thư mục</button></div>
+    <div id="col-tabs" class="tabs"></div>
+    <div id="col-items"></div>
+    <button id="col-more" type="button" hidden>Xem thêm</button>
+  </section>
+</div></main>
+<dialog id="viewer"><img id="viewer-img" alt=""><div class="bar"><a id="viewer-link" target="_blank" rel="noreferrer noopener">Mở trang gốc</a><span><button id="prev" type="button">Trước</button> <button id="next" type="button">Sau</button> <button id="close" type="button">Đóng</button></span></div></dialog>
+<script src="/app.js" type="module"></script>
+</body>
+</html>

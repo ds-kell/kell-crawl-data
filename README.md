@@ -1,70 +1,68 @@
-# Facebook Photo Crawler
+# Kell Crawl
 
-> ⚠️ **README này mô tả thiết kế cũ** (`fb_photo_crawler.js`, scroll + network intercept).
-> File đó chưa từng tồn tại trong repo. Code hiện tại dùng cách mở từng photo viewer.
->
-> Bản crawler mới, đúng mô tả scroll + network intercept + DOM scan và **lấy được ảnh gốc**:
-> xem [`script5/README.md`](script5/README.md).
-
-Crawl tất cả image URL từ trang photos Facebook của bạn, lưu realtime vào JSON.
+Dán link vào, tool tự nhận nguồn, tải dữ liệu về và chia thư mục theo loại file.
 
 ## Cài đặt
 
-```bash
-npm install playwright uuid
-npx playwright install chromium
-```
-
-## Chạy
+Cần Node.js 22.1 trở lên và Chrome hoặc Edge.
 
 ```bash
-node fb_photo_crawler.js
+npm install
+npm start
 ```
 
-## Output
+Trình duyệt sẽ mở `http://localhost:4600`. Máy không có Chrome/Edge thì chạy thêm `npx playwright install chromium`.
 
-| File | Nội dung |
-|------|----------|
-| `fb_images.json` | Tất cả image URLs (lưu realtime) |
-| `fb_errors.json` | Log lỗi nếu có |
+## Nguồn hỗ trợ
 
-### Cấu trúc `fb_images.json`
-```json
-[
-  {
-    "id": "uuid-v4",
-    "name": "tên file ảnh",
-    "url": "https://scontent.fbcdn.net/...",
-    "status": "found",
-    "index": 0
-  }
-]
+| Nguồn | Link | Lấy gì |
+|---|---|---|
+| Facebook | `facebook.com/<ten>/photos`, `profile.php?id=...` | Ảnh trên tab Ảnh, bản gốc |
+| E-Hentai | `/s/...` hoặc `/g/...` | Lần lượt từng ảnh trong gallery |
+| Trang web | Mọi link khác, kể cả link file | Ảnh, video, âm thanh, tài liệu, bảng dữ liệu, nội dung chữ |
+
+Video phát dạng luồng (HLS/DASH, ví dụ YouTube) chưa được hỗ trợ.
+
+**Facebook:** lần đầu, tool mở cửa sổ trình duyệt. Đăng nhập xong thì bấm **Tiếp tục**. Session được lưu
+trong `script5/.fb-profile/`. Danh sách ảnh cũ trong `script5/data/` được dùng lại.
+
+## Kết quả
+
+```text
+output/<nguồn>/<bộ dữ liệu>/
+  images/  videos/  audio/  documents/  data/  text/  archives/  other/
+  items.json     Thông tin từng mục: link gốc, trang chứa, loại, file, trạng thái
+  crawl.log
 ```
 
-## Cơ chế hoạt động
+Loại được xác định theo nội dung file, rồi `Content-Type`, rồi đuôi file. Chạy lại một link sẽ bỏ qua file đã có
+và thử lại file lỗi.
 
-### Thu thập URL (2 lớp)
-1. **Network intercept** — bắt ngay khi browser tải ảnh (realtime nhất)
-2. **DOM scan** — quét `<img>` tags sau mỗi lần scroll
+## Dùng trong terminal
 
-### Scroll loop
-- Scroll `1.5x viewport` mỗi vòng, đợi `2.5s` để content load
-- Phát hiện stuck: nếu `scrollHeight` không đổi **5 lần liên tiếp** → dừng
-- Mỗi lần stuck sẽ đợi thêm `6s` trước khi kết luận
-
-### Xử lý internet không ổn định
-- Retry tự động **5 lần** với delay `5s` cho mọi network call
-- Lỗi được ghi vào `fb_errors.json` kèm timestamp
-- **Resume hỗ trợ**: nếu script bị crash, chạy lại sẽ tiếp tục từ chỗ dừng
-
-### Login
-Facebook yêu cầu đăng nhập. Script sẽ mở browser, bạn login thủ công, sau đó nhấn Enter để tiếp tục crawl.
-
-## Config (đầu file)
-
-```js
-const SCROLL_PAUSE_MS = 2500;      // Đợi sau mỗi scroll
-const MAX_STUCK_ROUNDS = 5;        // Số lần stuck trước khi dừng
-const NETWORK_RETRY_LIMIT = 5;     // Số lần retry khi lỗi mạng
-const HEADLESS = false;            // false = hiện browser, true = ẩn
+```bash
+npm run crawl -- https://example.com/tin --max-pages 5 --link-filter /bai-viet/
+node bin/kell.js --help
 ```
+
+## Thêm nguồn mới
+
+**Trang kiểu "xem ảnh rồi bấm Next":** thêm một file JSON vào `src/recipes/`, không cần viết code. Xem mẫu
+[`ehentai.json`](src/recipes/ehentai.json):
+
+| Trường | Ý nghĩa |
+|---|---|
+| `id`, `label` | Tên thư mục output và tên hiển thị |
+| `match` | Regex nhận link; nhóm `( )` đầu tiên khớp được dùng làm tên bộ dữ liệu |
+| `item`, `next` | CSS selector của ảnh và của nút Next |
+| `entry` | Tuỳ chọn: link chứa `when` thì mở phần tử `selector` đầu tiên trước |
+| `waitMs` | Thời gian chờ sau khi mở mỗi trang |
+
+**Trang phức tạp hơn:** viết một module trong `src/sources/` rồi thêm vào `src/sources/index.js`. Module chỉ cần
+tìm link; việc tải, thử lại, chống trùng và phân loại do lõi lo.
+
+## Phát triển
+
+`npm test` chạy trên trang web giả lập, không cần mạng.
+
+`script5/` là phần crawl Facebook mà tool đang gọi.

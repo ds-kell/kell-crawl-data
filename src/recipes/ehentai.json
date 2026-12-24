@@ -1,0 +1,9 @@
+{
+  "id": "ehentai",
+  "label": "E-Hentai",
+  "match": "^https://e-hentai\\.org/(?:s/[^/]+/(\\d+)-\\d+|g/(\\d+)/)",
+  "entry": { "when": "/g/", "selector": "#gdt a" },
+  "item": "img#img",
+  "next": "a#next",
+  "waitMs": 1500
+}

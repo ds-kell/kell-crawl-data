@@ -607,6 +607,8 @@ function ingest(rawUrl, meta = {}) {
 // ── Network intercept ─────────────────────────────────────────────────────────
 function attachNetworkCapture(page) {
   page.on("response", (res) => {
+    // Chưa qua bước login thì ảnh là của trang đăng nhập, không phải của profile
+    if (!currentProfile) return;
     try {
       const req = res.request();
       if (req.resourceType() !== "image") return;
@@ -1296,6 +1298,7 @@ async function main() {
   let browser = null;
 
   const launchOptions = {
+    channel: process.env.BROWSER_CHANNEL || undefined,
     headless: HEADLESS,
     slowMo: 30,
     args: ["--disable-blink-features=AutomationControlled", "--start-maximized"],
@@ -1310,7 +1313,7 @@ async function main() {
     log(`[INIT] Dùng persistent profile: ${PROFILE_DIR} (login 1 lần là đủ)`);
     context = await chromium.launchPersistentContext(PROFILE_DIR, launchOptions);
   } else {
-    browser = await chromium.launch({ headless: HEADLESS, slowMo: 30, args: launchOptions.args });
+    browser = await chromium.launch({ channel: launchOptions.channel, headless: HEADLESS, slowMo: 30, args: launchOptions.args });
     context = await browser.newContext({
       userAgent: launchOptions.userAgent,
       locale: launchOptions.locale,
@@ -1339,7 +1342,7 @@ async function main() {
     let loginChecked = false;
 
     for (const profile of profiles) {
-      currentProfile = profile;
+      currentProfile = null;
       log("─".repeat(60));
       log(`[PROFILE] ${profile.slug}`);
       log(`[PROFILE] ${profile.url}`);
@@ -1363,6 +1366,7 @@ async function main() {
           throw new Error("Facebook yêu cầu đăng nhập/checkpoint");
         }
 
+        currentProfile = profile;
         await page.waitForTimeout(2_000);
         await crawl(page, profile);
         saveAll();
