@@ -4,6 +4,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
+import { TRASH_DIR } from "./core/jobs.js";
 import { sources, detectSource } from "./sources/index.js";
 import { CATEGORIES, extOf } from "./core/classify.js";
 import { readJson, summarize } from "./core/store.js";
@@ -111,6 +112,16 @@ export function createServer({ manager, outputDir }) {
       ? fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)
       : [];
 
+  const sourceById = (id) => {
+    const source = sources.find((s) => s.id === id);
+    if (!source) throw new ApiError(404, "Không có nguồn này");
+    return source;
+  };
+  const assertReady = async (source) => {
+    const reason = await manager.sessions.notReady(source);
+    if (reason) throw new ApiError(409, reason);
+  };
+
   const jobView = (job) => ({ ...job, label: sources.find((s) => s.id === job.source)?.label || job.source });
 
   async function api(req, url) {
@@ -120,7 +131,7 @@ export function createServer({ manager, outputDir }) {
     if (route === "GET sources") {
       return {
         categories: CATEGORIES,
-        sources: sources.map(({ id, label, options }) => ({ id, label, options })),
+        sources: sources.map(({ id, label, options, session }) => ({ id, label, options, windowRequired: Boolean(session?.required) })),
         outputDir,
       };
     }
@@ -130,7 +141,8 @@ export function createServer({ manager, outputDir }) {
       return urls.slice(0, 500).map((raw) => {
         try {
           const { source, collection } = detectSource(raw);
-          return { url: raw, source: source.id, label: source.label, collection };
+          const hasData = fs.existsSync(inside(outputDir, source.id, collection));
+          return { url: raw, source: source.id, label: source.label, collection, hasData };
         } catch (e) {
           return { url: raw, error: e.message };
         }
@@ -144,26 +156,50 @@ export function createServer({ manager, outputDir }) {
       const body = await readBody(req);
       if (!parts[1]) {
         if (!Array.isArray(body.urls) || !body.urls.length) throw new ApiError(400, "Hãy nhập ít nhất một link");
-        return body.urls.map((raw) => {
+        const results = [];
+        const createdAt = new Date().toISOString();
+        for (const raw of body.urls) {
           try {
-            return { url: raw, id: manager.create(raw, body.options).id };
+            await assertReady(detectSource(raw).source);
+            results.push({ url: raw, id: manager.create(raw, body.options, createdAt).id });
           } catch (e) {
-            return { url: raw, error: e.message };
+            results.push({ url: raw, error: e.message });
           }
-        });
+        }
+        return results;
       }
-      const action = { stop: "stop", resume: "resume", continue: "release" }[parts[2]];
+      const action = { stop: "stop", resume: "resume", fresh: "fresh", continue: "release" }[parts[2]];
       if (!action || !manager.get(parts[1])) throw new ApiError(404, "Không tìm thấy job");
+      if (action === "resume" || action === "fresh") await assertReady(sourceById(manager.get(parts[1]).source));
       manager[action](parts[1]);
       return { ok: true };
     }
+    if (route === "GET sessions") {
+      return Promise.all(sources.map((s) => manager.sessions.status(s)));
+    }
+    if (route === "POST sessions") {
+      const source = sourceById(parts[1]);
+      const { url: raw } = await readBody(req);
+      if (parts[2] === "open") {
+        const target = raw ? detectSource(raw) : null;
+        await manager.sessions.open(source, target?.source === source ? target.url : null);
+      } else if (parts[2] === "close") await manager.sessions.close(source);
+      else throw new ApiError(404, "Không có API này");
+      return manager.sessions.status(source);
+    }
+    if (route === "GET settings") return { parallel: manager.parallel };
+    if (route === "POST settings") {
+      manager.setParallel((await readBody(req)).parallel);
+      return { parallel: manager.parallel };
+    }
     if (route === "DELETE jobs") {
-      manager.remove(parts[1]);
+      manager.remove(parts[1], { data: url.searchParams.get("data") === "1" });
       return { ok: true };
     }
     if (route === "GET library") {
       if (!parts[1]) {
         return dirs(outputDir)
+          .filter((source) => source !== TRASH_DIR)
           .flatMap((source) =>
             dirs(path.join(outputDir, source)).map((collection) => {
               try {
@@ -175,7 +211,7 @@ export function createServer({ manager, outputDir }) {
               }
             })
           )
-          .filter(Boolean)
+          .filter((set) => set && (set.failed || Object.keys(set.counts).length))
           .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
       }
       const { items } = loadCollection(parts[1], parts[2]);

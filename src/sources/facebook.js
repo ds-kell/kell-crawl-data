@@ -4,7 +4,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { browserChannel } from "../core/browser.js";
+import { targetIdOf } from "../core/session.js";
 import { readJson, writeJson } from "../core/store.js";
 import { safeName, slug } from "../core/names.js";
 
@@ -48,7 +48,7 @@ function killTree(child) {
 async function runScript(ctx, script, env) {
   ctx.signal.throwIfAborted();
   const child = spawn(process.execPath, [path.join(SCRIPT_DIR, script)], {
-    env: { ...process.env, BROWSER_CHANNEL: browserChannel(), LOGIN_WAIT_MS: "1800000", ...env },
+    env: { ...process.env, LOGIN_WAIT_MS: "1800000", ...env },
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
   });
@@ -62,6 +62,7 @@ async function runScript(ctx, script, env) {
     const line = raw.replace(/^\[\d{4}-[^\]]+\]\s*/, "").trim();
     if (!line || /^[═─]+$/.test(line)) return;
     ctx.log(line);
+    ctx.onLine?.(line);
     if (/\[ERROR\] (profile|main|fatal|auth)\b/.test(line)) problem = line.replace(/^.*?\[ERROR\] /, "");
     if (line.startsWith("[LOGIN] Xong thì nhấn Enter")) {
       ctx
@@ -89,10 +90,46 @@ async function runScript(ctx, script, env) {
   }
 }
 
+/** Chạy script trong một trang của trình duyệt dùng chung. */
+async function runInWindow(ctx, script, env) {
+  const problem = await ctx.withPage(async (_, page, { cdpUrl }) => {
+    if (!cdpUrl) throw new Error("Không kết nối được với trình duyệt. Đóng cửa sổ rồi mở lại.");
+    let photos = 0;
+    let total = 0;
+    const onLine = (line) => {
+      const seen = /ảnh=(\d+)/.exec(line);
+      const pending = /^Cần xử lý:\s+(\d+)/.exec(line);
+      if (pending) ctx.progress({ value: 0, max: (total = Number(pending[1])) });
+      if (seen) ctx.progress({ seen: Number(seen[1]) });
+      else if (total && /^\[(✓|✗|SKIP)/.test(line)) ctx.progress({ value: ++photos, max: total });
+    };
+    const target = { CDP_URL: cdpUrl, TARGET_ID: await targetIdOf(page) };
+    return runScript({ ...ctx, onLine }, script, { ...env, ...target }).catch((e) => {
+      ctx.signal.throwIfAborted();
+      return e.message;
+    });
+  });
+  // Mất cửa sổ thì dừng hẳn, không tự mở lại và không tải tiếp bằng link cũ
+  if (problem && /has been closed|ECONNREFUSED|disconnected/i.test(problem)) {
+    throw new Error("Cửa sổ trình duyệt bị đóng khi đang crawl. Mở lại rồi bấm Chạy tiếp.");
+  }
+  if (problem && /đăng nhập\/checkpoint/.test(problem)) {
+    throw new Error("Facebook đòi đăng nhập lại. Đăng nhập trong cửa sổ trình duyệt rồi bấm Chạy tiếp.");
+  }
+  return problem;
+}
+
 export const facebook = {
   id: "facebook",
   label: "Facebook",
-  options: ["originals", "includeTagged", "limit"],
+  options: ["originals", "originalTabs", "includeTagged", "limit"],
+  session: {
+    profileDir: path.join(SCRIPT_DIR, ".fb-profile"),
+    homeUrl: "https://www.facebook.com/",
+    loginCookie: { url: "https://www.facebook.com/", name: "c_user" },
+    required: true,
+    args: ["--remote-debugging-port=0", "--disable-blink-features=AutomationControlled"],
+  },
 
   match(url) {
     if (!/(^|\.)facebook\.com$/i.test(url.hostname)) return null;
@@ -112,15 +149,14 @@ export const facebook = {
     const listFile = path.join(workDir, "fb_user_images.json");
     const legacy = path.join(SCRIPT_DIR, "data", store.meta.collection, "fb_user_images.json");
     fs.mkdirSync(workDir, { recursive: true });
-    if (!fs.existsSync(listFile) && fs.existsSync(legacy)) {
+    if (!options.fresh && !fs.existsSync(listFile) && fs.existsSync(legacy)) {
       fs.copyFileSync(legacy, listFile);
       ctx.log("Dùng lại danh sách ảnh đã crawl trong script5/data");
     }
 
-    const shared = { PROFILE_DIR: path.join(SCRIPT_DIR, ".fb-profile"), HEADLESS: "0" };
-    ctx.step("Bước 1/3: quét danh sách ảnh");
-    const crawlProblem = await runScript(ctx, "crawl.js", {
-      ...shared,
+    ctx.stages(["Quét danh sách", ...(options.originals ? ["Lấy ảnh gốc"] : []), "Tải về"]);
+    ctx.step("Đang cuộn trang để tìm ảnh");
+    const crawlProblem = await runInWindow(ctx, "crawl.js", {
       SINGLE_PROFILE_RUN: "1",
       PHOTOS_URL: ctx.url,
       PROFILE_SLUG: store.meta.collection,
@@ -131,10 +167,12 @@ export const facebook = {
       FILL_WEB_URLS_ONLY: "0",
     });
 
+    ctx.stage(1, { failed: Boolean(crawlProblem) });
+
     let originalsProblem = null;
     let records = readJson(listFile, []);
     if (options.originals && records.length) {
-      ctx.step("Bước 2/3: lấy link ảnh gốc");
+      ctx.step("Đang mở từng ảnh để lấy bản gốc");
       // Ảnh chưa tải mà link đã hết hạn thì phải mở lại trang ảnh để lấy link mới
       let expired = 0;
       for (const rec of records) {
@@ -147,21 +185,27 @@ export const facebook = {
         writeJson(listFile, records);
         ctx.log(`${expired} link đã hết hạn, sẽ lấy lại`);
       }
-      originalsProblem = await runScript(ctx, "fetch-originals.js", {
-        ...shared,
+      originalsProblem = await runInWindow(ctx, "fetch-originals.js", {
         SINGLE_FILE_RUN: "1",
         INPUT_FILE: listFile,
+        ORIGINALS_CONCURRENCY: String(options.originalTabs ?? 2),
         ERROR_FILE: path.join(workDir, "originals_errors.json"),
         LOG_FILE: path.join(workDir, "originals.log"),
       });
       records = readJson(listFile, []);
     }
 
-    ctx.step("Bước 3/3: tải ảnh");
-    for (const rec of records) if (rec.url) yield toItem(rec);
+    if (options.originals) ctx.stage(2, { failed: Boolean(originalsProblem) });
+    ctx.step("Đang tải ảnh về máy");
+    records = records.filter((rec) => rec.url);
+    ctx.progress({ seen: records.length, max: options.limit ? Math.min(options.limit, records.length) : records.length });
+    for (const rec of records) yield toItem(rec);
 
     const problem = crawlProblem || originalsProblem;
-    if (problem) throw new Error(problem);
+    if (problem) {
+      ctx.stage(); // phần tải đã xong, lỗi thuộc về giai đoạn trước
+      throw new Error(problem);
+    }
     if (!records.length) throw new Error("Không tìm thấy ảnh nào. Kiểm tra link và đăng nhập Facebook.");
   },
 };

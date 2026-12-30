@@ -1,164 +1,186 @@
-const $ = (id) => document.getElementById(id);
-// Tạo phần tử bằng textContent: dữ liệu crawl về không bao giờ được hiểu là HTML.
-const el = (tag, props = {}, ...children) => {
-  const node = Object.assign(document.createElement(tag), props);
-  node.append(...children.filter((c) => c != null && c !== false));
-  return node;
-};
-
-async function api(path, { method = "GET", body } = {}) {
-  const res = await fetch(`/api/${path}`, {
-    method,
-    headers: method === "POST" ? { "Content-Type": "application/json" } : {},
-    body: method === "POST" ? JSON.stringify(body || {}) : undefined,
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-  return data;
-}
+import { $, el, api, attempt, button, say, size } from "./lib.js";
+import { refreshJobs, setupJobs } from "./jobs.js";
 
 const { categories, sources } = await api("sources");
 const labelOf = (id) => sources.find((s) => s.id === id)?.label || id;
 const fileUrl = (source, collection, file) =>
   "/files/" + [source, collection, ...file.split("/")].map(encodeURIComponent).join("/");
-const size = (n) => {
-  for (const unit of ["B", "KB", "MB"]) {
-    if (n < 1024) return `${Math.round(n)} ${unit}`;
-    n /= 1024;
-  }
-  return `${n.toFixed(1)} GB`;
-};
-const say = (text) => ($("message").textContent = text);
-const attempt = async (fn) => {
-  try {
-    await fn();
-  } catch (e) {
-    say(e.message);
-  }
-};
-
+const sayForm = (text) => ($("form-message").textContent = text);
 // ── Form ────────────────────────────────────────────────────────────────────
 const readUrls = () => $("urls").value.split(/\s+/).filter(Boolean);
 let detectTimer;
 let detectRun = 0;
+let shownSource = sources[0].id;
+let found = []; // kết quả nhận diện các link đang dán
+let counts = {}; // nguồn → số link đã dán
+
+// Ô tuỳ chọn chỉ phụ thuộc vào nguồn đang xem, không phụ thuộc ô link còn chữ hay không.
+function renderOptions() {
+  const { options } = sources.find((s) => s.id === shownSource);
+  for (const tab of $("source-tabs").children) {
+    const { id } = tab.dataset;
+    tab.setAttribute("aria-pressed", String(id === shownSource));
+    tab.textContent = counts[id] ? `${labelOf(id)} (${counts[id]} link)` : labelOf(id);
+  }
+  for (const field of document.querySelectorAll("[data-opt]")) {
+    field.hidden = !options.includes(field.dataset.opt);
+    // Ô ẩn có giá trị sai sẽ làm trình duyệt chặn nút gửi mà không báo gì
+    field.querySelector("input").disabled = field.hidden;
+  }
+  renderSession();
+}
+
+// ── Cửa sổ trình duyệt ──────────────────────────────────────────────────────
+let sessions = await api("sessions");
+let opening = false;
+
+function renderSession() {
+  const s = sessions.find((x) => x.id === shownSource);
+  const ready = s.open && s.loggedIn !== false;
+  $("session-state").textContent = !s.open
+    ? "Chưa mở cửa sổ"
+    : { true: "Đã đăng nhập, sẵn sàng crawl", false: "Đang mở, chưa đăng nhập" }[s.loggedIn] || "Đang mở";
+  $("session-state").className = `status ${ready ? "done" : s.open ? "waiting" : "off"}`;
+  $("session-note").textContent = s.open && s.users
+    ? `Đang crawl ${s.users} link trong trình duyệt này. Đừng đóng cửa sổ.`
+    : !s.open
+    ? s.required
+      ? "Bắt buộc. Phiên đăng nhập cũ được giữ lại, thường không phải đăng nhập lần nữa."
+      : "Không bắt buộc, không mở thì tool chạy ngầm. Mở khi trang cần đăng nhập hoặc bạn muốn nhìn tool chạy."
+    : s.loggedIn === false
+      ? "Đăng nhập trong cửa sổ vừa mở. Trạng thái ở đây sẽ tự đổi khi xong."
+      : s.loggedIn
+        ? "Tool chưa chạy gì. Bấm Bắt đầu crawl khi bạn muốn."
+        : "Tool chưa chạy gì. Đăng nhập nếu cần, rồi bấm Bắt đầu crawl.";
+  $("session-open").textContent = opening ? "Đang mở…" : s.open ? "Đưa cửa sổ lên trước" : "Mở cửa sổ";
+  $("session-open").disabled = opening;
+  $("session-close").hidden = !s.open;
+  $("session-close").disabled = s.users > 0;
+}
+async function refreshSessions() {
+  sessions = await api("sessions");
+  renderSession();
+  return sessions;
+}
+async function openWindow(source, url) {
+  await api(`sessions/${source}/open`, { method: "POST", body: { url } });
+  await refreshSessions();
+}
+setupJobs({ openWindow });
+$("session-open").onclick = () =>
+  attempt(async () => {
+    const url = found.find((f) => f.source === shownSource)?.url;
+    opening = true;
+    renderSession();
+    try {
+      await openWindow(shownSource, url);
+      sayForm("");
+    } finally {
+      opening = false;
+      await refreshSessions();
+    }
+  }, sayForm);
+$("session-close").onclick = () =>
+  attempt(async () => {
+    await api(`sessions/${shownSource}/close`, { method: "POST" });
+    await refreshSessions();
+  }, sayForm);
+
+// ── Song song hay lần lượt ──────────────────────────────────────────────────
+const modes = document.querySelectorAll("[name=mode]");
+function renderQueue(parallel) {
+  for (const m of modes) m.checked = (m.value === "parallel") === parallel > 1;
+  if (parallel > 1) $("parallel").value = parallel;
+  $("parallel-field").hidden = parallel < 2;
+}
+const saveQueue = () =>
+  attempt(async () => {
+    const wanted = $("queue").querySelector(":checked").value === "serial" ? 1 : Math.max(2, Number($("parallel").value) || 3);
+    renderQueue((await api("settings", { method: "POST", body: { parallel: wanted } })).parallel);
+  });
+$("queue").addEventListener("change", saveQueue);
+renderQueue((await api("settings")).parallel);
+
+const savedMode = localStorage.getItem("windowMode");
+for (const input of $("windows").querySelectorAll("input")) {
+  if (input.value === savedMode) input.checked = true;
+  input.onchange = () => localStorage.setItem("windowMode", input.value);
+}
+
+$("source-tabs").append(
+  ...sources.map(({ id }) => {
+    const tab = el("button", {
+      type: "button",
+      onclick: () => {
+        shownSource = id;
+        renderOptions();
+      },
+    });
+    tab.dataset.id = id;
+    return tab;
+  })
+);
+renderOptions();
 
 async function detect() {
   const run = ++detectRun;
   const urls = readUrls();
-  const found = urls.length ? await api("detect", { method: "POST", body: { urls } }) : [];
+  const result = urls.length ? await api("detect", { method: "POST", body: { urls } }) : [];
   if (run !== detectRun) return;
+  found = result;
   $("detected").replaceChildren(
-    ...found.map((f) => el("li", { textContent: f.error || `${f.label}: lưu vào ${f.source}/${f.collection}` }))
+    ...found.map((f) =>
+      el("li", { className: f.error ? "bad" : "" }, f.error || el("b", { textContent: f.label }), !f.error && ` ${f.collection}${f.hasData ? " (đã có dữ liệu, sẽ chạy tiếp)" : ""}`)
+    )
   );
-  const used = new Set(found.flatMap((f) => sources.find((s) => s.id === f.source)?.options || []));
-  for (const field of document.querySelectorAll("[data-opt]")) {
-    field.hidden = used.size > 0 && !used.has(field.dataset.opt);
-  }
+  $("fresh-field").hidden = !found.some((f) => f.hasData);
+  counts = {};
+  for (const f of found) if (f.source) counts[f.source] = (counts[f.source] || 0) + 1;
+  const valid = found.filter((f) => !f.error).length;
+  const [first] = Object.keys(counts);
+  if (first && !counts[shownSource]) shownSource = first;
+  renderOptions();
+  $("submit").textContent = valid > 1 ? `Bắt đầu crawl ${valid} link` : "Bắt đầu crawl";
 }
 $("urls").addEventListener("input", () => {
+  sayForm("");
   clearTimeout(detectTimer);
-  detectTimer = setTimeout(() => attempt(detect), 250);
+  detectTimer = setTimeout(() => attempt(detect, sayForm), 250);
 });
 
 $("form").addEventListener("submit", (event) => {
   event.preventDefault();
   attempt(async () => {
     const urls = readUrls();
-    if (!urls.length) return say("Hãy dán ít nhất một link.");
+    if (!urls.length) {
+      $("urls").focus();
+      return sayForm("Hãy dán ít nhất một link.");
+    }
     const options = {};
     for (const input of $("options").querySelectorAll("input")) {
       options[input.id] = input.type === "checkbox" ? input.checked : input.value;
     }
+    options.fresh = !$("fresh-field").hidden && $("fresh").checked;
+    options.windowMode = $("windows").querySelector(":checked").value;
+    sayForm("");
     $("submit").disabled = true;
     try {
       const results = await api("jobs", { method: "POST", body: { urls, options } });
       const errors = results.filter((r) => r.error);
-      say(errors.map((r) => `${r.url}: ${r.error}`).join("\n"));
+      const added = results.length - errors.length;
+      sayForm(errors.map((r) => `${r.url}: ${r.error}`).join("\n"));
       $("urls").value = errors.map((r) => r.url).join("\n");
+      clearTimeout(detectTimer);
+      $("fresh").checked = false;
       await detect();
-      location.hash = "jobs";
-      await refreshJobs();
+      if (errors.length) {
+        if (added) say(`Đã bắt đầu ${added} link. Còn ${errors.length} link chưa chạy được, xem lý do ở cuối trang.`);
+      } else location.hash = "jobs";
     } finally {
       $("submit").disabled = false;
     }
-  });
+  }, sayForm);
 });
-
-// ── Công việc ───────────────────────────────────────────────────────────────
-const STATUS = { queued: "Đang chờ", running: "Đang chạy", waiting: "Chờ bạn", done: "Hoàn tất", failed: "Lỗi", stopped: "Đã dừng" };
-const openLogs = new Set();
-let lastJobs = "";
-
-const button = (textContent, onclick) => el("button", { type: "button", textContent, onclick: () => attempt(onclick) });
-const act = (id, action) => async () => {
-  await api(`jobs/${id}/${action}`, { method: "POST" });
-  await refreshJobs();
-};
-
-function jobNode(job) {
-  const active = ["queued", "running", "waiting"].includes(job.status);
-  const s = job.stats;
-  const log = el("pre", { id: `log-${job.id}`, hidden: !openLogs.has(job.id) });
-  return el(
-    "article",
-    { className: "job" },
-    el("h2", { textContent: `${job.label}: ${job.collection}` }),
-    el("p", { className: "muted", textContent: job.url }),
-    el("p", {}, el("b", { textContent: STATUS[job.status] }), job.step ? ` · ${job.step}` : ""),
-    el("p", { textContent: `Mới tải ${s.done} · Đã có sẵn ${s.skipped} · Lỗi ${s.failed}` }),
-    job.error && el("p", { className: "bad", textContent: job.error }),
-    job.waitingFor &&
-      el("div", { className: "wait" }, el("span", { textContent: job.waitingFor }), button("Tiếp tục", act(job.id, "continue"))),
-    el(
-      "div",
-      { className: "actions" },
-      active ? button("Dừng", act(job.id, "stop")) : button("Chạy lại", act(job.id, "resume")),
-      button("Xem kết quả", () => (location.hash = `library/${encodeURIComponent(job.source)}/${encodeURIComponent(job.collection)}`)),
-      button(openLogs.has(job.id) ? "Ẩn log" : "Xem log", async () => {
-        openLogs.has(job.id) ? openLogs.delete(job.id) : openLogs.add(job.id);
-        lastJobs = "";
-        await refreshJobs();
-      }),
-      !active &&
-        button("Bỏ khỏi danh sách", async () => {
-          await api(`jobs/${job.id}`, { method: "DELETE" });
-          await refreshJobs();
-        })
-    ),
-    log
-  );
-}
-
-async function refreshJobs() {
-  const jobs = await api("jobs");
-  const snapshot = JSON.stringify(jobs);
-  if (snapshot !== lastJobs) {
-    lastJobs = snapshot;
-    // Vẽ lại làm mất focus và vị trí cuộn log, nên khôi phục sau khi vẽ
-    const focused = document.activeElement?.closest?.("#jobs") ? [...$("jobs").querySelectorAll("button")].indexOf(document.activeElement) : -1;
-    const logs = new Map([...$("jobs").querySelectorAll("pre")].map((p) => [p.id, [p.textContent, p.scrollTop]]));
-    $("jobs").replaceChildren(
-      ...(jobs.length ? jobs.map(jobNode) : [el("p", { className: "muted", textContent: "Chưa có công việc nào. Dán link ở trên để bắt đầu." })])
-    );
-    for (const [id, [text, top]] of logs) {
-      const pre = $(id);
-      if (pre) {
-        pre.textContent = text;
-        pre.scrollTop = top;
-      }
-    }
-    if (focused >= 0) $("jobs").querySelectorAll("button")[focused]?.focus();
-  }
-  for (const id of openLogs) {
-    const pre = $(`log-${id}`);
-    if (!pre) continue;
-    const text = (await api(`jobs/${id}/log`)).join("\n") || "Log của lần chạy trước nằm trong file crawl.log.";
-    if (text === pre.textContent) continue;
-    const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
-    pre.textContent = text;
-    if (atEnd) pre.scrollTop = pre.scrollHeight;
-  }
-}
 
 // ── Thư viện ────────────────────────────────────────────────────────────────
 const countText = (counts) =>
@@ -269,25 +291,27 @@ $("col-open").onclick = () =>
 // ── Điều hướng ──────────────────────────────────────────────────────────────
 async function route() {
   const [view, source, collection] = location.hash.slice(1).split("/").map(decodeURIComponent);
-  const name = view === "library" ? (collection ? "collection" : "library") : "jobs";
-  for (const id of ["jobs", "library", "collection"]) $(`view-${id}`).hidden = id !== name;
-  for (const id of ["jobs", "library"]) $(`nav-${id}`).toggleAttribute("aria-current", id === (name === "jobs" ? "jobs" : "library"));
+  const name = view === "library" ? (collection ? "collection" : "library") : view === "jobs" ? "jobs" : "new";
+  for (const id of ["new", "jobs", "library", "collection"]) $(`view-${id}`).hidden = id !== name;
+  const tab = name === "collection" ? "library" : name;
+  for (const id of ["new", "jobs", "library"]) $(`nav-${id}`).toggleAttribute("aria-current", id === tab);
   if (name === "library") await showLibrary();
   else if (name === "collection") await showCollection(source, collection);
-  else await refreshJobs();
+  else await refresh();
 }
+const refresh = async () => refreshJobs(await refreshSessions());
 window.addEventListener("hashchange", () => attempt(route));
 await attempt(route);
 
 let offline = false;
 (async function poll() {
   try {
-    if (!$("view-jobs").hidden && !document.hidden) await refreshJobs();
+    if (!document.hidden) await refresh();
     if (offline) say("");
     offline = false;
   } catch {
     offline = true;
-    say("Mất kết nối với Kell. Kiểm tra cửa sổ terminal đang chạy tool.");
+    say("Mất kết nối với Kell. Kiểm tra cửa sổ terminal đang chạy tool.", 0);
   }
   setTimeout(poll, 1000);
 })();

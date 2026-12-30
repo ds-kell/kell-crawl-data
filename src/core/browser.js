@@ -17,27 +17,6 @@ export function browserChannel() {
   throw new Error("Không tìm thấy trình duyệt. Cài Chrome hoặc chạy: npx playwright install chromium");
 }
 
-/** Mở trình duyệt với session lưu theo nguồn, tự đóng khi job bị dừng. */
-export async function withBrowser({ profileDir, headless, signal }, fn) {
-  signal.throwIfAborted();
-  fs.mkdirSync(profileDir, { recursive: true });
-  const context = await chromium.launchPersistentContext(profileDir, {
-    headless,
-    channel: browserChannel() || undefined,
-    viewport: headless ? { width: 1366, height: 900 } : null,
-    locale: "vi-VN",
-  });
-  const close = () => context.close().catch(() => {});
-  signal.addEventListener("abort", close, { once: true });
-  try {
-    signal.throwIfAborted();
-    return await fn(context, context.pages()[0] || (await context.newPage()));
-  } finally {
-    signal.removeEventListener("abort", close);
-    await close();
-  }
-}
-
 export async function cookieHeader(context, url) {
   const cookies = await context.cookies(url);
   return cookies.length ? { Cookie: cookies.map((c) => `${c.name}=${c.value}`).join("; ") } : {};

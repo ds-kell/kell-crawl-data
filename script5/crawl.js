@@ -66,6 +66,8 @@ const PROFILE_DIR =
 const DATA_DIR = process.env.DATA_DIR || path.join(BASE_DIR, "data");
 const USE_PERSISTENT_PROFILE = process.env.NO_PERSISTENT_PROFILE !== "1";
 
+// Có CDP_URL thì nối vào trình duyệt đang mở thay vì tự mở
+const CDP_URL = process.env.CDP_URL || "";
 const HEADLESS = process.env.HEADLESS === "1";
 const LOGIN_WAIT_MS = Number(process.env.LOGIN_WAIT_MS || 300_000); // 5 phút
 const SCROLL_PAUSE_MS = Number(process.env.SCROLL_PAUSE_MS || 4_000);
@@ -1045,7 +1047,7 @@ async function crawl(page, profile) {
     // Ảnh vừa xuất hiện: đợi thêm để browser tải xong trước khi scroll tiếp
     if (grewCount && IMAGE_SETTLE_MS > 0) {
       log(
-        `[SETTLE] [${profile.slug}] +${count - lastCount} ảnh mới, đợi ${IMAGE_SETTLE_MS}ms...`
+        `[SETTLE] [${profile.slug}] +${count - lastCount} ảnh mới | ảnh=${count}`
       );
       await page.waitForTimeout(IMAGE_SETTLE_MS);
     }
@@ -1276,6 +1278,18 @@ async function runOrchestrator(profiles) {
   logStream.end();
 }
 
+async function findPage(context, targetId) {
+  for (const page of context.pages()) {
+    try {
+      const cdp = await context.newCDPSession(page);
+      const { targetInfo } = await cdp.send("Target.getTargetInfo");
+      await cdp.detach();
+      if (targetInfo.targetId === targetId) return page;
+    } catch (_) {} // tab của link khác vừa đóng
+  }
+  throw new Error("Target page has been closed");
+}
+
 // ── Main ──────────────────────────────────────────────────────────────────────
 async function main() {
   const profiles = resolveProfiles();
@@ -1308,7 +1322,12 @@ async function main() {
     viewport: null,
   };
 
-  if (USE_PERSISTENT_PROFILE) {
+  if (CDP_URL) {
+    // Kell giữ trình duyệt; script chỉ mượn một tab, không được đóng cả trình duyệt
+    log("[INIT] Dùng cửa sổ trình duyệt đang mở");
+    browser = await chromium.connectOverCDP(CDP_URL, { slowMo: 30 });
+    context = browser.contexts()[0];
+  } else if (USE_PERSISTENT_PROFILE) {
     ensureParent(path.join(PROFILE_DIR, "x"));
     log(`[INIT] Dùng persistent profile: ${PROFILE_DIR} (login 1 lần là đủ)`);
     context = await chromium.launchPersistentContext(PROFILE_DIR, launchOptions);
@@ -1321,11 +1340,13 @@ async function main() {
     });
   }
 
-  await context.addInitScript(() => {
+  if (!CDP_URL) await context.addInitScript(() => {
     Object.defineProperty(navigator, "webdriver", { get: () => undefined });
   });
 
-  const page = context.pages()[0] || (await context.newPage());
+  const page = CDP_URL
+    ? await findPage(context, process.env.TARGET_ID)
+    : context.pages()[0] || (await context.newPage());
   attachNetworkCapture(page);
 
   log("═".repeat(60));
@@ -1390,7 +1411,7 @@ async function main() {
       log(`⚠️  ${errorLog.length} lỗi trong ${ERROR_FILE}`);
     }
 
-    await context.close();
+    if (!CDP_URL) await context.close();
     if (browser) await browser.close();
     await new Promise((resolve) => logStream.end(resolve));
   }

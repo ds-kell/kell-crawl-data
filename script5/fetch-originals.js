@@ -46,6 +46,8 @@ const PROFILE_DIR =
   process.env.PROFILE_DIR || path.join(BASE_DIR, ".fb-profile");
 const USE_PERSISTENT_PROFILE = process.env.NO_PERSISTENT_PROFILE !== "1";
 
+// Có CDP_URL thì nối vào trình duyệt đang mở thay vì tự mở
+const CDP_URL = process.env.CDP_URL || "";
 const HEADLESS = process.env.HEADLESS === "1";
 const LOGIN_URL = process.env.LOGIN_URL || "https://www.facebook.com/";
 const LOGIN_WAIT_MS = Number(process.env.LOGIN_WAIT_MS || 300_000);
@@ -387,8 +389,37 @@ function markSkipped(rec, reason) {
 }
 
 // ── Worker ────────────────────────────────────────────────────────────────────
-async function worker(context, workerId) {
-  let page = await context.newPage();
+// Mở tab trong cùng cửa sổ với link đang chạy, không lẫn sang cửa sổ của link khác
+let anchorPage = null;
+async function openTab(context) {
+  if (anchorPage) {
+    try {
+      const [tab] = await Promise.all([
+        anchorPage.waitForEvent("popup", { timeout: 3_000 }),
+        anchorPage.evaluate(() => {
+          const w = window.open("about:blank");
+          if (w) w.opener = null;
+        }),
+      ]);
+      return tab;
+    } catch (_) {}
+  }
+  return context.newPage();
+}
+
+const openPages = new Set();
+// Trình duyệt dùng chung vẫn mở khi script bị dừng, nên phải tự dọn tab
+if (CDP_URL) {
+  process.once("SIGTERM", async () => {
+    aborted = true;
+    saveAll();
+    await Promise.allSettled([...openPages].map((p) => p.close()));
+    process.exit(1);
+  });
+}
+
+async function worker(context, workerId, page) {
+  openPages.add(page);
 
   try {
     while (!aborted) {
@@ -409,7 +440,10 @@ async function worker(context, workerId) {
         continue;
       }
 
-      if (page.isClosed()) page = await context.newPage();
+      if (page.isClosed()) {
+        page = await openTab(context);
+        openPages.add(page);
+      }
 
       try {
         const result = await processRecord(page, rec);
@@ -506,6 +540,18 @@ async function runAllFiles(files) {
 }
 
 // ── Main ──────────────────────────────────────────────────────────────────────
+async function findPage(context, targetId) {
+  for (const page of context.pages()) {
+    try {
+      const cdp = await context.newCDPSession(page);
+      const { targetInfo } = await cdp.send("Target.getTargetInfo");
+      await cdp.detach();
+      if (targetInfo.targetId === targetId) return page;
+    } catch (_) {} // tab của link khác vừa đóng
+  }
+  throw new Error("Target page has been closed");
+}
+
 async function main() {
   // Nếu không chỉ định INPUT_FILE, tự chạy tất cả profile trong data/
   if (process.env.SINGLE_FILE_RUN !== "1" && !process.env.INPUT_FILE) {
@@ -555,7 +601,10 @@ async function main() {
     viewport: null,
   };
 
-  if (USE_PERSISTENT_PROFILE) {
+  if (CDP_URL) {
+    browser = await chromium.connectOverCDP(CDP_URL, { slowMo: 20 });
+    context = browser.contexts()[0];
+  } else if (USE_PERSISTENT_PROFILE) {
     ensureParent(path.join(PROFILE_DIR, "x"));
     context = await chromium.launchPersistentContext(PROFILE_DIR, launchOptions);
   } else {
@@ -567,18 +616,20 @@ async function main() {
     });
   }
 
-  await context.addInitScript(() => {
+  if (!CDP_URL) await context.addInitScript(() => {
     Object.defineProperty(navigator, "webdriver", { get: () => undefined });
   });
 
   try {
-    await ensureLogin(context);
+    // Kell đã kiểm tra đăng nhập trước khi chạy
+    if (CDP_URL) anchorPage = await findPage(context, process.env.TARGET_ID);
+    else await ensureLogin(context);
 
-    const workers = Array.from(
-      { length: Math.min(CONCURRENCY, Math.max(1, pending.length)) },
-      (_, i) => worker(context, i + 1)
-    );
-    await Promise.all(workers);
+    // Mở đủ tab rồi mới chạy: tab Kell giao cũng mở ảnh luôn, không để trống.
+    // Mở lần lượt để các worker không nhận nhầm tab của nhau.
+    const pages = [anchorPage || (await openTab(context))];
+    while (pages.length < Math.min(CONCURRENCY, pending.length)) pages.push(await openTab(context));
+    await Promise.all(pages.map((page, i) => worker(context, i + 1, page)));
   } catch (e) {
     logError("main", e);
   } finally {
@@ -594,7 +645,7 @@ async function main() {
       log(`⚠️  ${errorLog.length} lỗi trong ${ERROR_FILE}`);
     }
 
-    await context.close();
+    if (!CDP_URL) await context.close();
     if (browser) await browser.close();
     await new Promise((resolve) => logStream.end(resolve));
   }

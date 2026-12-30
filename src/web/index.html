@@ -7,41 +7,94 @@
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<header class="band top">
-  <div class="wrap">
-    <div class="bar">
-      <strong>Kell Crawl</strong>
-      <nav>
-        <a href="#jobs" id="nav-jobs">Công việc</a>
-        <a href="#library" id="nav-library">Thư viện</a>
-      </nav>
-    </div>
-    <form id="form">
-      <label for="urls">Dán link cần tải, mỗi dòng một link</label>
-      <textarea id="urls" rows="3" spellcheck="false" placeholder="https://www.facebook.com/ten/photos"></textarea>
-      <ul id="detected" aria-live="polite"></ul>
-      <details id="options">
-        <summary>Tuỳ chọn</summary>
-        <div class="fields">
-          <label data-opt="maxPages">Số trang tối đa<input id="maxPages" type="number" min="1" max="10000" value="1"></label>
-          <label data-opt="linkFilter">Đi theo link chứa chữ<input id="linkFilter" type="text" placeholder="/bai-viet/"></label>
-          <label data-opt="minImageSize">Bỏ ảnh nhỏ hơn (px)<input id="minImageSize" type="number" min="0" value="150"></label>
-          <label data-opt="limit">Giới hạn số mục (0 là không)<input id="limit" type="number" min="0" value="0"></label>
-          <label>Tải song song<input id="concurrency" type="number" min="1" max="16" value="4"></label>
-          <label class="check" data-opt="saveText"><input id="saveText" type="checkbox" checked>Lưu nội dung chữ</label>
-          <label class="check" data-opt="originals"><input id="originals" type="checkbox" checked>Lấy ảnh gốc (chậm hơn)</label>
-          <label class="check" data-opt="includeTagged"><input id="includeTagged" type="checkbox">Cả ảnh được gắn thẻ</label>
-          <label class="check" data-opt="showBrowser"><input id="showBrowser" type="checkbox">Hiện trình duyệt</label>
-          <label class="check" data-opt="login"><input id="login" type="checkbox">Đăng nhập trước khi crawl</label>
-        </div>
-      </details>
-      <button id="submit" class="main">Bắt đầu tải</button>
-      <p id="message" role="status"></p>
-    </form>
+<header class="top">
+  <div class="wrap bar">
+    <span class="brand"><svg viewBox="0 0 28 28" aria-hidden="true" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect width="28" height="28" rx="8" fill="#0f2a2a"/><path d="M14 6v11m-5-4.500 5 5 5-5M8 21.500h12" stroke="#2fe0c0"/></svg>Kell Crawl</span>
+    <nav>
+      <a href="#new" id="nav-new">Tạo mới</a>
+      <a href="#jobs" id="nav-jobs">Tiến trình</a>
+      <a href="#library" id="nav-library">Thư viện</a>
+    </nav>
   </div>
 </header>
 <main class="band"><div class="wrap">
-  <section id="view-jobs"><h1>Công việc</h1><div id="jobs"></div></section>
+  <section id="view-new">
+    <form id="form">
+      <div class="split">
+      <div class="stack">
+      <section>
+        <h2><label for="urls"><span class="step">1</span>Dán link cần tải</label></h2>
+        <textarea id="urls" rows="3" spellcheck="false" aria-describedby="urls-hint" placeholder="https://www.facebook.com/ten/photos"></textarea>
+        <p id="urls-hint" class="muted">Mỗi dòng một link. Tool tự nhận ra nguồn.</p>
+        <ul id="detected" aria-live="polite"></ul>
+        <label id="fresh-field" class="check" hidden><input id="fresh" type="checkbox"><span>Chạy mới từ đầu<small>Dữ liệu và tiến độ cũ của các link này được chuyển vào output/_da-xoa</small></span></label>
+        <div id="source-tabs" class="tabs" role="group" aria-label="Thiết lập cho nguồn"></div>
+      </section>
+      <section>
+        <h2><span class="step">2</span>Mở trình duyệt và đăng nhập</h2>
+        <div id="session">
+          <p><span id="session-state" class="status" role="status"></span></p>
+          <p id="session-note" class="muted"></p>
+          <div class="actions">
+            <button id="session-open" type="button">Mở cửa sổ</button>
+            <button id="session-close" type="button">Đóng cửa sổ</button>
+          </div>
+        </div>
+      </section>
+      </div>
+      <section>
+        <h2 id="options-title"><span class="step">3</span>Chọn cách crawl</h2>
+        <fieldset id="queue">
+          <legend>Khi có nhiều link</legend>
+          <label><input type="radio" name="mode" value="parallel">Song song</label>
+          <label><input type="radio" name="mode" value="serial">Lần lượt từng link</label>
+          <label id="parallel-field">Số link cùng lúc<input id="parallel" type="number" min="2" max="8" value="3"></label>
+        </fieldset>
+        <fieldset id="windows">
+          <legend>Cách chia cửa sổ</legend>
+          <label><input type="radio" name="windowMode" value="site" checked>Cùng trang web thì chung cửa sổ</label>
+          <label><input type="radio" name="windowMode" value="tab">Tất cả là tab trong một cửa sổ</label>
+          <label><input type="radio" name="windowMode" value="window">Mỗi link một cửa sổ</label>
+          <p class="muted">Facebook, E-Hentai và Trang web luôn ở cửa sổ khác nhau vì đăng nhập riêng.</p>
+        </fieldset>
+        <div id="options" role="group" aria-labelledby="options-title">
+          <label class="check" data-opt="originals"><input id="originals" type="checkbox" checked><span>Lấy ảnh gốc<small>Nét nhất, nhưng chậm hơn</small></span></label>
+          <label class="field" data-opt="originalTabs"><span>Số tab lấy ảnh gốc<small>Cho mỗi link. Nhiều hơn thì nhanh hơn</small></span><input id="originalTabs" type="number" min="1" max="8" value="2"></label>
+          <label class="check" data-opt="includeTagged"><input id="includeTagged" type="checkbox"><span>Lấy cả ảnh được gắn thẻ<small>Gồm ảnh do người khác đăng</small></span></label>
+          <label class="field" data-opt="maxPages"><span>Số trang tối đa<small>1 là chỉ tải trang đã dán</small></span><input id="maxPages" type="number" min="1" max="10000" value="1"></label>
+          <label class="field wide" data-opt="linkFilter"><span>Mở thêm các link có chứa<small>Cần số trang tối đa lớn hơn 1. Để trống thì chỉ sang trang kế tiếp</small></span><input id="linkFilter" type="text" placeholder="/bai-viet/"></label>
+          <label class="field" data-opt="minImageSize"><span>Bỏ ảnh nhỏ hơn (px)<small>Để loại icon, ảnh thu nhỏ</small></span><input id="minImageSize" type="number" min="0" max="10000" value="150"></label>
+          <label class="check" data-opt="saveText"><input id="saveText" type="checkbox" checked><span>Lưu nội dung chữ<small>Mỗi trang thành một file .txt</small></span></label>
+          <label class="field" data-opt="limit"><span>Số mục tối đa<small>Để trống là tải hết</small></span><input id="limit" type="number" min="1" placeholder="Tất cả"></label>
+          <label class="field"><span>Số file tải cùng lúc<small>Mạng yếu thì giảm xuống</small></span><input id="concurrency" type="number" min="1" max="16" value="4"></label>
+        </div>
+      </section>
+      </div>
+      <div class="submit">
+        <p id="form-message" class="bad" role="alert"></p>
+        <button id="submit" class="main">Bắt đầu crawl</button>
+      </div>
+    </form>
+  </section>
+  <section id="view-jobs" aria-labelledby="jobs-title" hidden>
+    <div class="bar">
+      <h1 id="jobs-title">Tiến trình</h1>
+      <div class="actions">
+        <button id="stop-all" type="button">Dừng tất cả</button>
+        <button id="clear-old" type="button">Xoá tiến trình cũ</button>
+      </div>
+    </div>
+    <div id="windows-needed"></div>
+    <div id="job-filters" role="group" aria-label="Lọc tiến trình"></div>
+    <div class="table" id="jobs-table"><table id="jobs">
+      <thead><tr>
+        <th scope="col">Link</th><th scope="col">Trạng thái</th><th scope="col">Giai đoạn</th><th scope="col" class="grow">Tiến độ</th>
+        <th scope="col" class="num">Đã thấy</th><th scope="col" class="num">Mới tải</th><th scope="col" class="num">Có sẵn</th><th scope="col" class="num">Lỗi</th>
+        <th scope="col" class="num">Thời gian</th><th scope="col">Thao tác</th>
+      </tr></thead>
+    </table></div>
+    <p id="jobs-empty" class="muted"></p>
+  </section>
   <section id="view-library" hidden><h1>Thư viện</h1><div id="library"></div></section>
   <section id="view-collection" hidden>
     <a href="#library">Quay lại thư viện</a>
@@ -51,6 +104,15 @@
     <button id="col-more" type="button" hidden>Xem thêm</button>
   </section>
 </div></main>
+<p id="message" role="status"></p>
+<dialog id="ask" aria-labelledby="ask-title">
+  <form method="dialog">
+    <h2 id="ask-title"></h2>
+    <p id="ask-text"></p>
+    <label id="ask-check-label" class="check"><input id="ask-check" type="checkbox"><span id="ask-check-text"></span></label>
+    <div class="actions"><button value="ok" id="ask-ok" class="danger"></button><button value="">Huỷ</button></div>
+  </form>
+</dialog>
 <dialog id="viewer"><img id="viewer-img" alt=""><div class="bar"><a id="viewer-link" target="_blank" rel="noreferrer noopener">Mở trang gốc</a><span><button id="prev" type="button">Trước</button> <button id="next" type="button">Sau</button> <button id="close" type="button">Đóng</button></span></div></dialog>
 <script src="/app.js" type="module"></script>
 </body>

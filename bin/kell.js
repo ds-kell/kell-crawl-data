@@ -4,7 +4,7 @@ import readline from "node:readline";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { JobManager } from "../src/core/jobs.js";
+import { JobManager, MAX_PARALLEL } from "../src/core/jobs.js";
 import { createServer } from "../src/server.js";
 import { sources } from "../src/sources/index.js";
 
@@ -21,7 +21,9 @@ Tuỳ chọn chung
   --no-open                Không tự mở trình duyệt
 
 Tuỳ chọn cho "run"
+  --fresh                  Làm lại từ đầu, dữ liệu cũ chuyển vào output/_da-xoa
   --limit <n>              Dừng sau n mục
+  --parallel <n>           Số link chạy cùng lúc (mặc định 1, là lần lượt)
   --concurrency <n>        Số file tải song song (mặc định 4)
   --max-pages <n>          Trang web: số trang tối đa (mặc định 1)
   --link-filter <chữ>      Trang web: chỉ đi theo link chứa chữ này
@@ -40,7 +42,7 @@ async function main() {
     allowPositionals: true,
     options: {
       help: { ...bool, short: "h" }, output: str, port: str, "no-open": bool, limit: str,
-      concurrency: str, "max-pages": str, "link-filter": str, "min-image-size": str, "no-text": bool,
+      concurrency: str, parallel: str, fresh: bool, "max-pages": str, "link-filter": str, "min-image-size": str, "no-text": bool,
       "show-browser": bool, login: bool, "no-originals": bool, "include-tagged": bool,
     },
   });
@@ -52,7 +54,7 @@ async function main() {
   const stateDir = path.join(ROOT, ".kell");
 
   if (command === "ui") {
-    const manager = new JobManager({ outputDir, stateDir });
+    const manager = new JobManager({ outputDir, stateDir, autoOpen: false });
     const port = Number(v.port || process.env.PORT || 4600);
     const server = createServer({ manager, outputDir });
     server.on("error", (e) => {
@@ -65,8 +67,7 @@ async function main() {
       if (!v["no-open"]) openUrl(url);
     });
     process.once("SIGINT", async () => {
-      manager.jobs.forEach((j) => manager.stop(j.id));
-      await manager.running;
+      await manager.shutdown();
       process.exit(0);
     });
     return;
@@ -82,6 +83,7 @@ async function main() {
   const manager = new JobManager({ outputDir, stateDir, onLog: (_, line) => console.log(line) });
   manager.persist = () => {};
   manager.jobs = [];
+  manager.parallel = Math.min(MAX_PARALLEL, Math.max(1, Math.trunc(Number(v.parallel)) || 1));
   const jobs = [];
   for (const url of urls) {
     try {
@@ -90,7 +92,7 @@ async function main() {
           limit: v.limit, concurrency: v.concurrency, maxPages: v["max-pages"],
           linkFilter: v["link-filter"], minImageSize: v["min-image-size"], saveText: !v["no-text"],
           showBrowser: v["show-browser"], login: v.login, originals: !v["no-originals"],
-          includeTagged: v["include-tagged"],
+          includeTagged: v["include-tagged"], fresh: v.fresh,
         })
       );
     } catch (e) {
@@ -105,6 +107,7 @@ async function main() {
   while (jobs.some((j) => !j.finishedAt && j.status !== "stopped")) {
     await new Promise((r) => setTimeout(r, 200));
   }
+  await manager.shutdown();
   input.close();
   process.stdin.unref?.();
   if (jobs.some((j) => j.status !== "done")) process.exitCode = 1;

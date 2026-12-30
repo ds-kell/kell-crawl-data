@@ -1,5 +1,4 @@
 // Nguồn chung: mở một trang bất kỳ, thu ảnh/video/âm thanh/tài liệu/dữ liệu và nội dung chữ.
-import path from "node:path";
 import { bridge } from "./gallery.js";
 import { cookieHeader } from "../core/browser.js";
 import { categoryOfExt, extOf } from "../core/classify.js";
@@ -88,12 +87,7 @@ export const web = {
       yield { key: ctx.url, url: ctx.url, headers: {} };
       return;
     }
-    const session = {
-      profileDir: path.join(ctx.stateDir, "browser", "web"),
-      headless: !(options.showBrowser || options.login),
-      signal,
-    };
-    yield* bridge(session, async (context, page, emit) => {
+    yield* bridge(ctx, async (context, page, emit) => {
       const origin = new URL(ctx.url).origin;
       const filter = options.linkFilter.toLowerCase();
       const pages = [ctx.url];

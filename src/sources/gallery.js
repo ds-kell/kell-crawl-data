@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { withBrowser, cookieHeader } from "../core/browser.js";
+import { cookieHeader } from "../core/browser.js";
 import { slug } from "../core/names.js";
 
 const RECIPE_DIR = fileURLToPath(new URL("../recipes/", import.meta.url));
@@ -35,12 +35,7 @@ export function gallerySource(recipe) {
 
     async *crawl(ctx) {
       const { store, options, signal, log } = ctx;
-      const session = {
-        profileDir: path.join(ctx.stateDir, "browser", slug(recipe.id)),
-        headless: !(options.showBrowser || options.login),
-        signal,
-      };
-      yield* bridge(session, async (context, page, emit) => {
+      yield* bridge(ctx, async (context, page, emit) => {
         const open = async (url) => {
           for (let attempt = 1; ; attempt++) {
             try {
@@ -126,9 +121,9 @@ export function gallerySource(recipe) {
  * Chạy fn trong trình duyệt và biến emit(item) thành async generator.
  * emit chờ tới khi item được nhận, nên việc duyệt không chạy vượt quá việc tải.
  */
-export async function* bridge(session, fn) {
+export async function* bridge(ctx, fn) {
   const stop = new AbortController();
-  const signal = AbortSignal.any([session.signal, stop.signal]);
+  const signal = AbortSignal.any([ctx.signal, stop.signal]);
   let slot = null;
   let finished = false;
   let failure = null;
@@ -142,7 +137,7 @@ export async function* bridge(session, fn) {
       wake();
     });
 
-  const work = withBrowser({ ...session, signal }, (context, page) => fn(context, page, emit))
+  const work = ctx.withPage((context, page) => fn(context, page, emit), signal)
     .catch((e) => (failure = e))
     .finally(() => {
       finished = true;

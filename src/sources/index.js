@@ -1,7 +1,8 @@
 // Danh sách nguồn. Nguồn đứng trước được ưu tiên; "web" luôn nằm cuối vì nhận mọi link.
 //
-// Một nguồn gồm: { id, label, match(URL) → { url, collection } | null, async *crawl(ctx) }
+// Một nguồn gồm: { id, label, session?, match(URL) → { url, collection } | null, async *crawl(ctx) }
 // crawl() yield từng item: { key, url | text, name, pageUrl, headers?, version?, fallbackUrls? }
+// session: { profileDir, homeUrl, loginCookie, required, args } mô tả trình duyệt của nguồn (core/session.js).
 // Việc tải, thử lại, chống trùng và phân loại đã có lõi lo.
 import { facebook } from "./facebook.js";
 import { loadRecipes } from "./gallery.js";
